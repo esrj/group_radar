@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>已綁定的群組</title>
+    <link
+        href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+        rel="stylesheet"
+    >
+    <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+
+    <style>
+        input{
+          width: 100%;
+          background: #f7f7f7;
+          border: 0;
+          border-radius: 6px;
+          padding: 6px;
+        }
+        body {
+            padding: 20px;
+        }
+        .group-item {
+            padding: 12px 12px;
+            border-bottom-width: 1px !important;
+            cursor: pointer;
+            transition: background-color 0.2s ease;
+            margin: 5px;
+        }
+        .list-group-item.active {
+          color:#fff;
+          background-color:#0d6efd;
+          border-color:#0d6efd;
+        }
+        .group-item.active {
+            background-color: #e8f4ff;
+        }
+        .group-header {
+            display: flex;
+            align-items: center;
+        }
+        .group-img {
+            width: 48px;
+            height: 48px;
+            border-radius: 24px;
+            object-fit: cover;
+            margin-right: 12px;
+            background: #f5f5f5;
+            flex-shrink: 0;
+        }
+        /* .group-detail {
+            max-height: 0;
+            overflow: hidden;
+            padding: 0;
+            opacity: 0;
+            transition: max-height 0.25s ease, opacity 0.25s ease, padding 0.25s ease;
+            width: 100%;
+        } */
+        .group-detail {
+            max-height: 400px;
+            overflow-y: auto;
+            padding: 8px  !important;
+            opacity: 1;
+            border-top: 1px solid #eee;
+            margin-top: 8px;
+            border:white solid 4px !important;
+        }
+        #loading {
+            display: none;
+        }
+    </style>
+</head>
+<body style="background-color: #e4eded;">
+  <div class="container">
+    <div id="loading" class="align-items-center">
+      <div class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></div>
+      <span>載入中...</span>
+    </div>
+
+    <ul id="group-list" class="list-group list-group-flush">
+      <!-- <li class="list-group-item text-muted px-0" style="padding: 12px 0px;">
+          尚未載入群組列表
+      </li> -->
+    </ul>
+  </div>
+
+<script>
+    const LIFF_ID = "{{ LIFF_ID }}";
+    const API_MY_GROUPS_URL = "{{ API_MY_GROUPS_URL|escapejs }}";
+    const API_MY_GROUPS_PATH = "{% url 'api_my_groups' %}";
+    const API_SAVE_PATH = "{% url 'save' %}";
+    let CURRENT_USER_ID = null;
+
+    document.addEventListener("DOMContentLoaded", function () {
+      const dropdownItems = document.querySelectorAll(".dropdown-menu .dropdown-item");
+      const btn = document.querySelector(".dropdown-toggle");
+      dropdownItems.forEach(item => {
+          item.addEventListener("click", function () {
+              btn.textContent = this.textContent;
+          });
+      });
+    });
+
+    function formatTimeAgo(isoString) {
+      if (!isoString) return "";
+
+      const date = new Date(isoString);
+      if (isNaN(date.getTime())) {
+        // 解析失敗就直接顯示原字串
+        return isoString;
+      }
+
+      const now = Date.now();
+      const diffMs = now - date.getTime();
+
+      // 過早的時間（理論上不會，保險一下）
+      if (diffMs < 0) return "剛剛";
+
+      const diffMin = Math.floor(diffMs / (1000 * 60));
+      const diffHr  = Math.floor(diffMs / (1000 * 60 * 60));
+      const diffDay = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+
+      if (diffMin < 1) {
+        return "剛剛";
+      } else if (diffMin < 60) {
+        return `${diffMin} 分鐘前`;
+      } else if (diffHr < 24) {
+        return `${diffHr} 小時前`;
+      } else {
+        return `${diffDay} 天前`;
+      }
+    }
+
+    function buildFullUrl(raw) {
+      const origin =
+        window.location.origin ||
+        (window.location.protocol + "//" + window.location.host);
+      let url = (raw || "").trim().replace(/\s+/g, "");
+      if (!url) return origin + "/";
+      if (!url.startsWith("http")) {
+        url = origin + (url.startsWith("/") ? url : "/" + url);
+      }
+      if (window.location.protocol === "https:" && url.startsWith("http:")) {
+        url = url.replace(/^http:/, "https:");
+      }
+      return url;
+    }
+
+    async function submitGroupName(inputEl, saveUrl) {
+      const gid = inputEl.dataset.groupId;
+      const name = (inputEl.value || "").trim();
+      if (!gid || !name) return;
+
+      inputEl.disabled = true;
+      inputEl.classList.remove("is-valid", "is-invalid");
+
+      try {
+        const resp = await fetch(saveUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ group_id: gid, name ,user_id:CURRENT_USER_ID }),
+        });
+
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          console.log(resp)
+          throw new Error(data.error || "儲存失敗");
+        }
+        inputEl.classList.add("is-valid");
+        
+      
+        // 清空輸入框 + 綠框效果
+        inputEl.value = "";
+        inputEl.classList.add("is-valid");
+
+        // 視覺動態
+
+        let sectionType = "person";
+
+        if (gid.includes('---')) {
+          const parts = gid.split('---');
+          sectionType = parts[0];   // "person" / "keyword"
+          groupId = parts[1];       // "12"
+          // 只看整頁第一個 person 區塊（不分群組）
+          const listContainer = document.querySelector(
+            `.group-detail[data-group-id="${groupId}"] .watch-section[data-section="${sectionType}"] .mt-1`
+          );
+          if (listContainer) {
+            const typeLabel =
+                sectionType === "keyword"
+                  ? "關鍵字"
+                  : sectionType === "message"
+                  ? "關鍵訊息"
+                  : "姓名"; 
+            console.log(resp)
+            const baseHtml = `
+                <div
+                  class="small text-muted d-flex justify-content-between align-items-center watch-item-row"
+                  data-watch-id="${data.id}"
+                  id="watch-${data.id}"
+                  style="margin-bottom: 15px;"
+                >
+                  <span>
+                    已關注：${name}（${typeLabel}）
+                  </span>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-link  p-0 watch-del-btn"
+                    data-watch-id="${data.id}"
+                    style="    
+                      text-decoration: none;
+                      background: antiquewhite;
+                      padding-left: 4px !important;
+                      padding-right: 4px !important;
+                      background: aliceblue;"
+                    aria-label="刪除關注"
+                  >
+                    ✕
+                  </button>
+                </div>
+              `;
+
+            listContainer.insertAdjacentHTML("beforeend", baseHtml);
+          }
+
+        }
+        
+      } catch (err) {
+        console.error(err);
+        inputEl.classList.add("is-invalid");
+      } finally {
+        inputEl.disabled = false;
+      }
+    }
+
+    async function requestDeleteWatch(watchId) {
+      console.log("[DELETE WATCH] send request", { watch_id: watchId });
+      const delUrl = buildFullUrl("/api/del/");
+
+      const resp = await fetch(delUrl, {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ watch_id: watchId }),
+      });
+
+      const data = await resp.json().catch(() => ({}));
+
+      if (!resp.ok || !data.ok) {
+        // 後端標準回 {"ok":False,"error":"..."} 就會進這裡
+        throw new Error(data.error || "刪除失敗");
+      }
+
+      return data;  // 讓呼叫處可以接到需要的回傳
+    }
+
+    async function loadGroups(userId) {
+      const listEl = document.getElementById("group-list");
+      const loadingEl = document.getElementById("loading");
+
+      const setLoading = (isLoading) => {
+        if (isLoading) {
+          loadingEl.style.display = "flex";
+          listEl.style.display = "none";
+        } else {
+          loadingEl.style.display = "none";
+          listEl.style.display = "block";
+        }
+      };
+
+      setLoading(true);
+      listEl.innerHTML = "";
+
+      const url = buildFullUrl(
+        (API_MY_GROUPS_URL || "").trim() ||
+        (API_MY_GROUPS_PATH || "/api/my-groups/").trim()
+      );
+
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ user_id: userId }),
+        });
+        if (!resp.ok) {
+          throw new Error("HTTP " + resp.status);
+        }
+
+        const data = await resp.json();
+        if (!data.ok) {
+          throw new Error(data.error || "回傳失敗");
+        }
+
+        const groups = data.groups || [];
+        listEl.innerHTML = "";
+
+        if (!groups.length) {
+          listEl.innerHTML =
+            '<li class="list-group-item text-muted">目前沒有任何已綁定的群組</li>';
+          return;
+        }
+
+        // =========================
+        // 1) 用 innerHTML 一次組出所有群組 + 詳細列
+        // =========================
+        let html = "";
+
+        for (const g of groups) {
+          console.log(g)
+          const id = g.id;
+          const name = g.name || g.line_group_id || "未命名群組";
+          const lineGid = g.line_group_id || "";
+          const picture = g.picture_url || "https://via.placeholder.com/64?text=Group";
+
+          // 既有 watch 列表
+          let watchesHtml_person = "";
+          let watchesHtml_keyword = "";
+
+          if (Array.isArray(g.watches)) {
+            for (const w of g.watches) {
+              const t = (w.target_text || "").toString();
+              const typeLabel =
+                w.target_type === "keyword"
+                  ? "關鍵字"
+                  : w.target_type === "message"
+                  ? "關鍵訊息"
+                  : "姓名"; // 預設
+
+              const baseHtml = `
+                <div
+                  class="small text-muted d-flex justify-content-between align-items-center watch-item-row"
+                  data-watch-id="${w.id}"
+                  id="watch-${w.id}"
+                  style="margin-bottom: 15px;"
+                >
+                  <span>
+                    已關注：${t}（${typeLabel}）
+                  </span>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-link  p-0 watch-del-btn"
+                    data-watch-id="${w.id}"
+                    style="    text-decoration: none;
+                      background: antiquewhite;
+                      padding-left: 4px !important;
+                      padding-right: 4px !important;
+                      background: aliceblue;"
+                    aria-label="刪除關注"
+                  >
+                    ✕
+                  </button>
+                </div>
+              `;
+
+              if (typeLabel === "姓名") {
+                watchesHtml_person += baseHtml;
+              } else {
+                watchesHtml_keyword += baseHtml;
+              }
+            }
+          }
+
+          // message 渲染
+          let messageHtml = "";
+          if (Array.isArray(g.messages)) {
+            for (const m of g.messages) {
+              const timeText = formatTimeAgo(m.time);
+
+              messageHtml += `
+                <div class="small text-muted">
+                  <div class = "d-flex"> 
+                    <img style="height:32px;width:32px;border-radius:16px;margin-right:6px" 
+                      src="${m.picture_url}">
+                    <div >
+                      <div>
+                        <p style ="line-height:0;margin-bottom:12px">${m.name} <span style ="color:#b7b7b7">${timeText}</span></p>
+                      </div>
+                      <div>
+                        <p
+                          style="
+                            display:inline-block;
+                            padding:6px;
+                            border-radius:6px;
+                            background:#f7f7f7;
+                            max-width:100%;
+                          "
+                        >
+                          ${m.msg}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }
+          }
+          
+          html += `
+            <!-- 主列（可點擊） -->
+            <li class="list-group-item group-item group-main d-flex align-items-center"
+                id="group-main-${id}"
+                data-group-id="${id}"
+                data-line-group-id="${lineGid}"
+                style="border-radius: 12px;">
+              <img src="${picture}"
+                  alt="${name}"
+                  class="group-img"
+                  onerror="this.classList.add('d-none')">
+              <div>
+                <div class="fw-semibold">${name}</div>
+                <div class="text-muted small">${lineGid}</div>
+              </div>
+            </li>
+
+            <!-- 詳細列（預設隱藏） -->
+            <li class="list-group-item group-item group-detail d-none"
+                id="group-detail-${id}"
+                data-group-id="${id}"
+                data-line-group-id="${lineGid}"
+                style="border-radius: 12px">
+
+              <!-- 第一行：下拉 + 輸入框 -->
+              <div class="align-items-center mb-2">
+                <div class="dropdown me-2">
+                  <button
+                    class="btn btn-sm btn-dark dropdown-toggle watch-type-btn"
+                    type="button"
+                    data-bs-toggle="dropdown"
+                    aria-expanded="false"
+                    data-group-id="${id}"
+                    data-current-type="person"
+                    style="background: transparent;color: #212529;padding-left: 0;border: 0;"
+                  >
+                    姓名提取
+                  </button>
+                  <ul class="dropdown-menu dropdown-menu-dark">
+                    <li>
+                      <a class="dropdown-item watch-type-option" href="#"
+                        data-value="person" data-label="姓名提取">
+                        姓名提取
+                      </a>
+                    </li>
+                    <li>
+                      <a class="dropdown-item watch-type-option" href="#"
+                        data-value="keyword" data-label="關鍵字提取">
+                        關鍵字提取
+                      </a>
+                    </li>
+                    <li>
+                      <a class="dropdown-item watch-type-option" href="#"
+                        data-value="message" data-label="關鍵訊息">
+                        關鍵訊息
+                      </a>
+                    </li>
+                  </ul>
+                </div>
+
+
+              <!---------------- 區間一：姓名提取 (person) ---------------->
+              <div class="watch-section" data-section="person">
+                <input
+                  type="text"
+                  placeholder="輸入關注者姓名"
+                  style="margin-top:6px;margin-bottom:6px;"
+                  data-group-id="person---${id}"
+                  data-save-input
+                  data-watch-type="person"
+                  enterkeyhint="done"
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="off"
+                >
+                <div class="mt-1">
+                  ${
+                    watchesHtml_person || 
+                    '<div class="text-muted small empty-placeholder">' +
+                      '目前尚未設定任何「姓名」關注對象。<br>' +
+                      '在上方輸入框輸入姓名並送出後，會在這裡看到已綁定的名單。' +
+                    '</div>'
+                  }
+                </div>
+              </div>
+
+              <!---------------- 區間二：關鍵字提取 (keyword) ---------------->
+              <div class="watch-section d-none" data-section="keyword">
+                <input
+                  type="text"
+                  placeholder="輸入關注關鍵字"
+                  style="margin-top:6px;margin-bottom:6px;"
+                  data-group-id="keyword---${id}"
+                  data-save-input
+                  data-watch-type="keyword"
+                  enterkeyhint="done"
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="off"
+                >
+                <div class="mt-1">
+                  ${
+                    watchesHtml_keyword ||
+                    '<div class="text-muted small empty-placeholder">' +
+                      '目前尚未設定任何「關鍵字」關注對象。<br>' +
+                      '在上方輸入框輸入關鍵字並送出後，會在這裡看到已綁定的名單。' +
+                    '</div>'
+                  }
+                </div>
+              </div>
+
+              <!---------------- 區間三：關鍵訊息 (message) ---------------->
+              <div class="watch-section d-none" data-section="message">
+                
+                <div class="mt-1">
+                  ${
+                    messageHtml ||
+                    '<div class="text-muted small empty-placeholder">' +
+                      '目前尚未收到關鍵訊息<br>' +
+                      '在完成綁定後，關鍵訊息將會顯示在此' +
+                    '</div>'
+                  }
+                </div>
+              </div>
+
+            </li>
+          `;
+        }
+
+        listEl.innerHTML = html;
+
+        // === 綁定下拉選單，切換區間顯示 ===
+        const allDetails = listEl.querySelectorAll(".group-detail");
+
+        allDetails.forEach((detailLi) => {
+          const btn = detailLi.querySelector(".watch-type-btn");
+          const options = detailLi.querySelectorAll(".watch-type-option");
+          const sections = detailLi.querySelectorAll(".watch-section");
+
+          options.forEach((opt) => {
+            opt.addEventListener("click", (e) => {
+              e.preventDefault();
+
+              const value = opt.dataset.value;   // person / keyword / message
+              const label = opt.dataset.label;   // 姓名提取 / 關鍵字提取 / 關鍵訊息
+
+              // 1. 換按鈕文字
+              if (btn) {
+                btn.textContent = label;
+                btn.dataset.currentType = value;
+              }
+
+              // 2. 切換區塊顯示
+              sections.forEach((sec) => {
+                const secType = sec.dataset.section;
+                if (secType === value) {
+                  sec.classList.remove("d-none");
+                } else {
+                  sec.classList.add("d-none");
+                }
+              });
+            });
+          });
+        });
+
+        // =========================
+        // 2) 展開/收合 group-detail
+        // =========================
+        const mainItems = listEl.querySelectorAll(".group-main");
+        let openedDetail = null;
+
+        mainItems.forEach((mainLi) => {
+          mainLi.addEventListener("click", () => {
+            const gid = mainLi.dataset.groupId;
+            const detailLi = listEl.querySelector(
+              `.group-detail[data-group-id="${gid}"]`
+            );
+            if (!detailLi) return;
+
+            const isShown = !detailLi.classList.contains("d-none");
+
+            if (openedDetail && openedDetail !== detailLi) {
+              openedDetail.classList.add("d-none");
+            }
+
+            if (isShown) {
+              detailLi.classList.add("d-none");
+              openedDetail = null;
+            } else {
+              detailLi.classList.remove("d-none");
+              openedDetail = detailLi;
+            }
+          });
+        });
+
+        // =========================
+        // 3) 下拉選單：改文字 & 改 input 的 data-watch-type
+        // =========================
+        const typeOptions = listEl.querySelectorAll(".watch-type-option");
+        typeOptions.forEach((a) => {
+          a.addEventListener("click", (e) => {
+            e.preventDefault();
+
+            const value = a.dataset.value;  // person / keyword / message
+            const label = a.dataset.label;  // 顯示的中文
+            const detailLi = a.closest(".group-detail");
+            if (!detailLi) return;
+
+            const gid = detailLi.dataset.groupId;
+
+            const btn = listEl.querySelector(
+              `.watch-type-btn[data-group-id="${gid}"]`
+            );
+            const input = listEl.querySelector(
+              `input[data-save-input][data-group-id="${gid}"]`
+            );
+
+            if (btn) {
+              btn.textContent = label;
+              btn.dataset.currentType = value;
+            }
+            if (input) {
+              input.dataset.watchType = value;
+            }
+          });
+        });
+
+        // =========================
+        // 4) 綁定輸入框：Enter / blur 送出，並有鎖避免重複送
+        // =========================
+        const saveUrl = buildFullUrl(API_SAVE_PATH || "/api/save/");
+        const saveInputs = listEl.querySelectorAll("[data-save-input]");
+        saveInputs.forEach((inputEl) => {
+          inputEl._handled = false;
+          function doSubmit() {
+            const gid = inputEl.dataset.groupId;
+            const name = (inputEl.value || "").trim();
+            if (!gid || !name) return;
+
+            if (inputEl._handled) return;
+            inputEl._handled = true;
+
+            submitGroupName(inputEl, saveUrl);
+
+            // 一秒後解鎖，避免卡死，但也避免 blur+enter 連續觸發
+            setTimeout(() => {
+              inputEl._handled = false;
+            }, 1000);
+          }
+          inputEl.addEventListener("keydown", (e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            doSubmit();
+          });
+          inputEl.addEventListener("blur", () => {
+            doSubmit();
+          });
+        });
+        
+        // =========================
+        // 5) 用事件委派處理所有刪除按鈕
+        // =========================
+        listEl.addEventListener("click", async (e) => {
+          const btn = e.target.closest(".watch-del-btn");
+          if (!btn) return;
+          const wid = btn.dataset.watchId;
+          if (!wid) return;
+
+          // 防止連點
+          if (btn.dataset.loading === "1") return;
+          btn.dataset.loading = "1";
+
+          try {
+            console.log("[DELETE WATCH] click", { watch_id: wid });
+
+            // 呼叫抽出來的 function
+            await requestDeleteWatch(wid);
+
+            // 前端把那一列移除
+            const row = document.querySelector(
+              `.watch-item-row[data-watch-id="${wid}"]`
+            );
+            if (row) {
+              row.remove();
+            }
+          } catch (err) {
+            console.error(err);
+            alert("刪除失敗：" + err.message);
+          } finally {
+            btn.dataset.loading = "0";
+          }
+        });
+
+      } catch (err) {
+        console.error(err);
+        const msg =
+          err && err.message
+            ? "載入群組列表失敗：" + err.message
+            : "載入群組列表失敗";
+        const detail = "URL = " + url;
+        listEl.innerHTML =
+          '<li class="list-group-item text-danger">' +
+          msg +
+          "<br><small>" +
+          detail +
+          "</small></li>";
+      } finally {
+        setLoading(false);
+      }
+    }
+    
+    async function initLiff() {
+      try {
+        await liff.init({ liffId: LIFF_ID });
+
+        if (!liff.isLoggedIn()) {
+          liff.login();
+          return;
+        }
+
+        const profile = await liff.getProfile();
+        CURRENT_USER_ID = profile.userId;
+
+        await loadGroups(CURRENT_USER_ID);
+
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    initLiff();
+
+
+
+</script>
+
+<script
+        src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js">
+</script>
+
+</body>
+</html>
